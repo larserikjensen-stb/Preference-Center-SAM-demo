@@ -1,0 +1,630 @@
+%%[
+/* =====================================================================
+   Storebrand Asset Management – Preference Center (CloudPage)
+   ---------------------------------------------------------------------
+   Hvordan ta dette i bruk i Salesforce Marketing Cloud:
+
+   1. Opprett en Data Extension, f.eks. "Preference_Center" med feltene:
+        - SubscriberKey   (Text 254, Primary Key, Nullable: No)
+        - Email           (EmailAddress, Nullable: Yes)
+        - Language        (Text 50)
+        - Frequency       (Text 50)
+        - Topics          (Text 1000)        // semikolon-separert liste
+        - Events          (Text 500)         // semikolon-separert liste
+        - UnsubscribeAll  (Boolean)
+        - ModifiedDate    (Date, Default: Current Date)
+
+      Sett DE-navnet i variabelen @deName under hvis du bruker et annet navn.
+
+   2. Opprett en CloudPage (Content Builder > CloudPages > Landing Page)
+      og lim inn HELE innholdet i denne filen i HTML-blokken.
+
+   3. Lenken til CloudPage kan kalles slik (fra journey/email):
+        https://...cloud.com/.../preferences?sk=%%=v(@subscriberKey)=%%
+
+      eller du kan personalisere fra et sendt epost-kontekst med
+      _subscriberkey automatisk tilgjengelig.
+
+   4. CloudPagen håndterer to moduser:
+        - GET  : viser skjema (forhåndsutfylt hvis SubscriberKey finnes)
+        - POST : lagrer valgene i Data Extension og viser bekreftelse
+   ===================================================================== */
+
+/* ---------- Konfigurasjon ---------- */
+VAR @deName, @subscriberKey, @action
+SET @deName = "Preference_Center"
+
+/* Hent SubscriberKey: fra POST, fra query-string (?sk=), eller fra kontekst */
+SET @subscriberKey = RequestParameter("sk")
+IF EMPTY(@subscriberKey) THEN
+    SET @subscriberKey = RequestParameter("SubscriberKey")
+ENDIF
+IF EMPTY(@subscriberKey) THEN
+    SET @subscriberKey = _subscriberkey
+ENDIF
+
+/* Hva skal vi gjøre? */
+SET @action = RequestParameter("action")
+
+/* ---------- POST: lagre preferanser ---------- */
+VAR @saved, @unsubscribed
+SET @saved = false
+SET @unsubscribed = false
+
+IF NOT EMPTY(@action) THEN
+
+    VAR @language, @frequency, @topics, @events, @unsubAll, @email
+
+    SET @language  = RequestParameter("language")
+    SET @frequency = RequestParameter("frequency")
+    SET @email     = RequestParameter("email")
+
+    /* Checkboxes med samme name kommer som komma-separert streng i AMPscript.
+       Vi normaliserer til semikolon for lagring/visning. */
+    SET @topics = Replace(RequestParameter("topics"), ",", ";")
+    SET @events = Replace(RequestParameter("events"), ",", ";")
+
+    IF @action == "unsubscribe" THEN
+        SET @unsubAll = "true"
+        SET @language = ""
+        SET @frequency = "Avmeldt"
+        SET @topics = ""
+        SET @events = ""
+        SET @unsubscribed = true
+    ELSE
+        SET @unsubAll = "false"
+    ENDIF
+
+    /* Upsert til Data Extension via SubscriberKey */
+    IF NOT EMPTY(@subscriberKey) THEN
+        UpsertDE(@deName, 1,
+            "SubscriberKey", @subscriberKey,
+            "Email", @email,
+            "Language", @language,
+            "Frequency", @frequency,
+            "Topics", @topics,
+            "Events", @events,
+            "UnsubscribeAll", @unsubAll,
+            "ModifiedDate", Now()
+        )
+        SET @saved = true
+    ENDIF
+
+ENDIF
+
+/* ---------- GET: hent eksisterende preferanser for forhåndsutfylling ---------- */
+VAR @prefRows, @prefRow
+VAR @curLanguage, @curFrequency, @curTopics, @curEvents, @curEmail
+SET @curLanguage = "Norsk"
+SET @curFrequency = "Hver 14. dag"
+SET @curTopics = ""
+SET @curEvents = ""
+SET @curEmail = ""
+
+IF NOT EMPTY(@subscriberKey) AND NOT @saved THEN
+    SET @prefRows = LookupRows(@deName, "SubscriberKey", @subscriberKey)
+    IF RowCount(@prefRows) > 0 THEN
+        SET @prefRow = Row(@prefRows, 1)
+        SET @curLanguage  = Field(@prefRow, "Language")
+        SET @curFrequency = Field(@prefRow, "Frequency")
+        SET @curTopics    = Field(@prefRow, "Topics")
+        SET @curEvents    = Field(@prefRow, "Events")
+        SET @curEmail     = Field(@prefRow, "Email")
+    ENDIF
+ENDIF
+
+/* Liten hjelpe-funksjon: returnerer "checked" hvis verdien finnes i listen */
+/* Vi løser dette via inline IF i HTML-en under (AMPscript har ikke FUNCTION). */
+]%%
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Preference Center for Storebrand Asset Management – tilpass kommunikasjonen du ønsker å motta." />
+    <title>Preference Center – Storebrand Asset Management</title>
+
+    <!-- ============================================================
+         CSS er inline for å være helt selvbærende i CloudPage.
+         Flytt gjerne ut til en egen Code Snippet hvis ønskelig.
+         ============================================================ -->
+    <style>
+        :root {
+            --color-primary: #560000;
+            --color-primary-dark: #3D0000;
+            --color-dark-red: #770000;
+            --color-red: #B20000;
+            --color-logo-red: #DA291C;
+            --color-primary-soft: #FFDFDF;
+            --color-extra-light: #FFF0F0;
+            --color-bg: #FFF0F0;
+            --color-surface: #FFFFFF;
+            --color-border: #F4D8D8;
+            --color-border-strong: #E8B8B8;
+            --color-text: #560000;
+            --color-text-muted: #6B4040;
+            --color-text-subtle: #9A7878;
+            --color-success-bg: #E8F1ED;
+            --color-success-fg: #2C6E4F;
+            --radius-md: 10px;
+            --radius-lg: 16px;
+            --shadow-sm: 0 1px 2px rgba(86, 0, 0, 0.05);
+            --shadow-md: 0 4px 16px rgba(86, 0, 0, 0.08);
+            --shadow-focus: 0 0 0 3px rgba(218, 41, 28, 0.25);
+            --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+        *,*::before,*::after { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: var(--font-sans);
+            font-size: 16px;
+            line-height: 1.55;
+            color: var(--color-text);
+            background-color: var(--color-bg);
+            -webkit-font-smoothing: antialiased;
+        }
+        h1,h2,h3 { color: var(--color-text); font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+        h1 { font-size: clamp(1.75rem, 2.4vw + 1rem, 2.5rem); line-height: 1.2; }
+        h2 { font-size: 1.125rem; }
+        p { margin: 0; }
+        a.link { color: var(--color-primary); text-decoration: underline; text-underline-offset: 3px; }
+        a.link:hover { color: var(--color-primary-dark); }
+        .container { width: 100%; max-width: 880px; margin: 0 auto; padding: 0 24px; }
+
+        .site-header { background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
+        .header-inner { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; }
+        .brand { display: flex; align-items: center; }
+        .brand-link { display: flex; align-items: baseline; gap: 16px; text-decoration: none; color: inherit; }
+        .brand-logo { height: 48px; width: auto; display: block; }
+        .brand-sub { font-size: 1rem; color: var(--color-text-muted); font-weight: 500; border-left: 1px solid var(--color-border-strong); padding-left: 16px; line-height: 1; }
+
+        .intro { padding: 48px 0 32px; max-width: 680px; }
+        .eyebrow { color: var(--color-primary); font-size: 0.8125rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 12px; }
+        .lede { margin-top: 16px; color: var(--color-text-muted); font-size: 1.0625rem; }
+
+        .preference-form { display: flex; flex-direction: column; gap: 24px; padding-bottom: 48px; }
+        .card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden; }
+        .card-header { padding: 24px 24px 0; }
+        .card-desc { color: var(--color-text-muted); margin-top: 8px; font-size: 0.9375rem; }
+        .card-body { padding: 24px; border: 0; }
+        fieldset.card-body { margin: 0; }
+
+        .field { display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
+        .field-label { font-size: 0.875rem; font-weight: 500; }
+        .select, .input {
+            appearance: none; -webkit-appearance: none;
+            width: 100%;
+            padding: 12px 14px;
+            font: inherit;
+            color: var(--color-text);
+            background-color: var(--color-surface);
+            border: 1px solid var(--color-border-strong);
+            border-radius: var(--radius-md);
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        .select { padding-right: 40px;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path fill='%23560000' d='M6 8 0 0h12z'/></svg>");
+            background-repeat: no-repeat; background-position: right 14px center; background-size: 10px 6px;
+        }
+        .select:hover, .input:hover { border-color: var(--color-primary); }
+        .select:focus-visible, .input:focus-visible { outline: none; border-color: var(--color-primary); box-shadow: var(--shadow-focus); }
+
+        .option-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .option-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .option-card {
+            position: relative;
+            display: flex; align-items: flex-start; gap: 12px;
+            padding: 16px;
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius-md);
+            background: var(--color-surface);
+            cursor: pointer;
+            transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        .option-card:hover { border-color: var(--color-logo-red); background: var(--color-extra-light); }
+        .option-card input { margin-top: 3px; accent-color: var(--color-logo-red); width: 18px; height: 18px; flex-shrink: 0; }
+        .option-card:has(input:checked) { border-color: var(--color-primary); background: var(--color-primary-soft); box-shadow: inset 0 0 0 1px var(--color-primary); }
+        .option-content { display: flex; flex-direction: column; gap: 2px; }
+        .option-title { font-weight: 600; font-size: 0.9375rem; }
+        .option-sub { color: var(--color-text-muted); font-size: 0.8125rem; line-height: 1.4; }
+
+        .consent .card-body { padding-top: 12px; }
+        .consent-text { color: var(--color-text-muted); font-size: 0.9375rem; }
+
+        .actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding-top: 8px; }
+        .btn { font: inherit; font-weight: 600; border-radius: var(--radius-md); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; border: 1px solid transparent; }
+        .btn:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+        .btn-primary { background-color: var(--color-primary); color: #fff; padding: 14px 28px; font-size: 1rem; }
+        .btn-primary:hover { background-color: var(--color-primary-dark); }
+        .btn-secondary { background-color: var(--color-surface); color: var(--color-primary); border-color: var(--color-primary); padding: 12px 22px; }
+        .btn-secondary:hover { background-color: var(--color-primary-soft); }
+        .btn-link { background: transparent; color: var(--color-text-muted); text-decoration: underline; text-underline-offset: 3px; padding: 8px 4px; }
+        .btn-link:hover { color: var(--color-primary-dark); }
+
+        .visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+        .confirmation { margin: 32px 0 64px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); overflow: hidden; }
+        .confirmation-inner { padding: 32px 24px; }
+        .confirmation-icon { width: 44px; height: 44px; border-radius: 50%; background: var(--color-success-bg); color: var(--color-success-fg); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 16px; }
+        .confirmation-icon svg { width: 24px; height: 24px; }
+        .confirmation h2 { font-size: 1.5rem; }
+        .confirmation-sub { margin-top: 8px; color: var(--color-text-muted); }
+        .summary { margin: 24px 0; display: grid; grid-template-columns: max-content 1fr; gap: 12px 24px; padding: 24px; background: var(--color-extra-light); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+        .summary dt { font-weight: 600; font-size: 0.875rem; }
+        .summary dd { margin: 0; color: var(--color-text-muted); font-size: 0.9375rem; }
+        .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+        .tag { display: inline-block; background: var(--color-primary-soft); color: var(--color-primary-dark); font-size: 0.8125rem; padding: 4px 10px; border-radius: 999px; font-weight: 500; }
+        .empty { color: var(--color-text-subtle); font-style: italic; }
+
+        .site-footer { border-top: 1px solid var(--color-border); background: var(--color-surface); padding: 24px 0; color: var(--color-text-subtle); font-size: 0.8125rem; text-align: center; }
+
+        @media (max-width: 720px) {
+            .option-grid, .option-grid.three { grid-template-columns: 1fr; }
+            .actions { flex-direction: column; align-items: stretch; }
+            .btn-primary { width: 100%; text-align: center; }
+            .summary { grid-template-columns: 1fr; gap: 4px 0; }
+            .summary dt { margin-top: 12px; }
+            .summary dt:first-child { margin-top: 0; }
+        }
+    </style>
+</head>
+<body>
+
+<header class="site-header">
+    <div class="container header-inner">
+        <div class="brand">
+            <a href="#" class="brand-link" aria-label="Storebrand Asset Management">
+                <!-- Offisiell Storebrand-logo, inline SVG (selvbærende i CloudPage) -->
+                <svg class="brand-logo" viewBox="0 0 1100 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Storebrand">
+                    <g fill="#560000">
+                        <path d="m370.73 118.98 14.14-9.14c5.57 10.43 17.29 20.14 31.57 20.14 10.29 0 17.86-4 17.86-13 0-23.29-57.43-6.71-57.43-44.29 0-15.86 12.71-28 32.86-28 16 0 30.29 7.29 37.86 20.43l-14.14 9c-5.57-8.71-14-14.29-23.86-14.29-9.29 0-14.43 5-14.43 11.71 0 21.14 57.57 5.57 57.57 43.57 0 19.72-17.43 30.43-36.57 30.43s-38.57-11-45.43-26.57z"/>
+                        <path d="m468.88 124.12v-38.57h-9.14v-13h3.57c4.14 0 5.57-1.71 5.57-6.57v-10.57h17.14v17.14h18l-2.43 13h-15.57v36.57c0 5.86 2.14 9 7.57 9 3.29 0 6.86-1 8.71-2.57v14c-2.57 1.43-6.57 2.86-11.86 2.86-14 0-21.57-6.71-21.57-21.29z"/>
+                        <path d="m509.16 108.12c0-22.86 14.43-37.86 35-37.86s35 15 35 37.57-14.29 37.86-35 37.86-35-14.72-35-37.57zm35 23.14c10.57 0 17.72-9 17.72-23.29s-7.14-23.29-17.72-23.29-17.71 8.86-17.71 23.29 7.14 23.29 17.71 23.29z"/>
+                        <path d="m593.59 72.55h16.57v14.14c3.86-8.43 10-15.43 22-15.86v17c-15.43.57-21.43 11.43-21.43 26.57v29.29h-17.14z"/>
+                        <path d="m637.88 109.12c0-23.57 14-38.86 34.72-38.86 23.57 0 33.71 19.29 32 41.72h-49.71c1.14 13.86 8 20.72 18.71 20.72 9.29 0 15.86-5.71 19.14-11.43l11.14 7.57c-5.86 9.86-16.86 16.71-31 16.71-22.29 0-35-14.43-35-36.43zm50.14-8.86c-.86-11.86-7.43-17.29-15.86-17.29s-15 5.71-16.86 17.29h32.71z"/>
+                        <path d="m735.17 133.26-1.29 10.43h-14.71v-97.14h17v36.43c5.14-8 13.57-12.71 22.86-12.71 17.57 0 31 14.43 31 36.86s-14.29 38.43-31.86 38.43c-9.86 0-18.14-4.57-23-12.29zm19.14-.86c10.57 0 18-9.43 18-24.43s-7.57-24.29-18-24.29-18.14 9.43-18.14 24.29 7.43 24.43 18.14 24.43z"/>
+                        <path d="m803.59 72.55h16.57v14.14c3.86-8.43 10-15.43 22-15.86v17c-15.43.57-21.43 11.43-21.43 26.57v29.29h-17.14z"/>
+                        <path d="m848.31 126.98c0-13.57 9.14-19 33.72-27 7.86-2.71 10-5.43 10-9.14 0-4.86-4.71-7.29-11.29-7.29-8 0-15.43 4.86-18.43 11.14l-12.14-8c5.57-9.86 16.57-16.43 31.29-16.43s27.29 5.86 27.29 22.86v28.86c0 7.86 2.14 10 6.86 10.29v12.29c-12 .86-19.14-2.86-21.71-12.14-4 7-12.14 13.29-23.14 13.29s-22.43-4.29-22.43-18.71zm27.14 6.43c9.43 0 16.71-9 16.71-19.86v-7.86c-2.14 1.57-4.86 2.86-8.71 4.29-12.71 5.14-18.14 8.71-18.14 15.43 0 6.29 5 8 10.14 8z"/>
+                        <path d="m927.88 72.55h17.14v9c3.71-5.14 10.43-10.86 21.57-10.86 16.71 0 24 11.86 24 31v42h-17v-41.14c0-10.57-3.86-18.14-13.86-18.14-9.29 0-14.71 7.14-14.71 17.71v41.57h-17.14z"/>
+                        <path d="m1004.03 108.55c0-21.43 13-38.29 32-38.29 9.86 0 17.29 4.14 22 11v-34.72h17v97.14h-17v-9.14c-4.71 7-11.86 11.14-21.72 11.14-18.71 0-32.29-15.29-32.29-37.14zm35.86 23.72c11 0 18.14-9.71 18.14-24.57s-7.14-24-18.14-24-18.14 9.29-18.14 24 7.29 24.57 18.14 24.57z"/>
+                    </g>
+                    <path fill="#da291c" d="m173.21 137.92c32.11 0 77.89-13.3 77.89-45.03 0-9.5-4.56-18.05-12.54-25.08-6.65 3.8-11.78 9.5-14.63 16.72 3.42 2.85 5.13 5.51 5.13 8.36 0 15.2-33.06 22.99-55.85 22.99s-55.85-7.79-55.85-22.99c0-2.85 1.71-5.51 5.13-8.36-2.85-7.22-8.17-13.11-14.63-16.72-7.98 7.03-12.54 15.58-12.54 25.08 0 31.73 45.79 45.03 77.89 45.03zm81.7-107.53c-36.67 0-69.72 32.3-66.3 73.14 8.55-.95 16.91-3.8 21.85-6.46 0-24.7 19.95-44.65 44.46-44.65s44.27 19.95 44.27 44.46-19.76 44.46-44.27 44.46c-7.98 0-15.39-2.28-21.85-6.08-9.12 4.94-16.53 7.41-24.32 9.31 11.97 11.59 28.12 18.81 46.17 18.81 36.67 0 66.49-29.83 66.49-66.49s-29.83-66.49-66.49-66.49zm-141.54 104.87c-6.46 3.8-13.87 6.08-21.85 6.08-24.51 0-44.27-19.95-44.27-44.46s19.76-44.46 44.27-44.46 44.46 19.95 44.46 44.65c4.94 2.66 13.3 5.51 21.85 6.46 3.42-40.85-29.64-73.14-66.3-73.14s-66.5 29.83-66.5 66.49 29.83 66.49 66.49 66.49c18.05 0 34.2-7.22 46.17-18.81-7.79-1.9-15.2-4.37-24.32-9.31zm68.39-64.59c2.66-7.6 6.65-14.82 11.59-21.09-11.02-1.9-29.26-1.9-40.28 0 4.94 6.27 8.93 13.49 11.59 21.09 5.51-.38 11.59-.38 17.1 0z"/>
+                </svg>
+                <span class="brand-sub">Asset Management</span>
+            </a>
+        </div>
+    </div>
+</header>
+
+<main class="container">
+
+%%[ IF @saved == true THEN ]%%
+
+    <!-- ============================================================
+         BEKREFTELSE – vises etter lagring (POST-back fra samme side)
+         ============================================================ -->
+    <section class="confirmation" aria-live="polite">
+        <div class="confirmation-inner">
+            <div class="confirmation-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" focusable="false">
+                    <path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" fill="currentColor"/>
+                </svg>
+            </div>
+
+            %%[ IF @unsubscribed == true THEN ]%%
+                <h2>Du er nå avmeldt all kommunikasjon.</h2>
+                <p class="confirmation-sub">
+                    Vi har registrert at du ikke ønsker å motta mer fra Storebrand Asset Management.
+                    Du kan når som helst velge å motta innhold igjen ved å oppdatere preferansene dine.
+                </p>
+            %%[ ELSE ]%%
+                <h2>Preferansene dine er lagret.</h2>
+                <p class="confirmation-sub">Takk! Her er en oppsummering av valgene dine:</p>
+
+                <dl class="summary">
+                    <dt>Språk</dt>
+                    <dd>%%=v(@language)=%%</dd>
+
+                    <dt>Frekvens</dt>
+                    <dd>%%=v(@frequency)=%%</dd>
+
+                    <dt>Interesseområder</dt>
+                    <dd>
+                        %%[ IF EMPTY(@topics) THEN ]%%
+                            <span class="empty">Ingen valgt</span>
+                        %%[ ELSE ]%%
+                            <span class="tags">
+                            %%[
+                                VAR @i, @parts, @count, @item
+                                SET @parts = BuildRowsetFromString(@topics, ";")
+                                SET @count = RowCount(@parts)
+                                FOR @i = 1 TO @count DO
+                                    SET @item = Field(Row(@parts, @i), 1)
+                            ]%%
+                                <span class="tag">%%=v(@item)=%%</span>
+                            %%[ NEXT @i ]%%
+                            </span>
+                        %%[ ENDIF ]%%
+                    </dd>
+
+                    <dt>Arrangementer</dt>
+                    <dd>
+                        %%[ IF EMPTY(@events) THEN ]%%
+                            <span class="empty">Ingen valgt</span>
+                        %%[ ELSE ]%%
+                            <span class="tags">
+                            %%[
+                                VAR @j, @epart, @ecount, @eitem
+                                SET @epart = BuildRowsetFromString(@events, ";")
+                                SET @ecount = RowCount(@epart)
+                                FOR @j = 1 TO @ecount DO
+                                    SET @eitem = Field(Row(@epart, @j), 1)
+                            ]%%
+                                <span class="tag">%%=v(@eitem)=%%</span>
+                            %%[ NEXT @j ]%%
+                            </span>
+                        %%[ ENDIF ]%%
+                    </dd>
+                </dl>
+            %%[ ENDIF ]%%
+
+            <p style="margin-top:16px;">
+                <a class="btn btn-secondary" href="%%=RequestParameter('PAGEURL')=%%?sk=%%=v(@subscriberKey)=%%">Endre preferanser</a>
+            </p>
+        </div>
+    </section>
+
+%%[ ELSE ]%%
+
+    <!-- ============================================================
+         SKJEMA – vises ved første visning og hvis lagring ikke er gjort
+         ============================================================ -->
+    <section class="intro">
+        <p class="eyebrow">Preference Center</p>
+        <h1>Tilpass kommunikasjonen du ønsker å motta</h1>
+        <p class="lede">
+            Hos Storebrand Asset Management ønsker vi å gi deg innsikt og invitasjoner som er
+            relevante for deg. Velg språk, frekvens og temaene du er interessert i – så sørger
+            vi for at innholdet du mottar treffer.
+        </p>
+    </section>
+
+    <form id="preference-form" class="preference-form" method="post" action="">
+        <!-- Skjult: identifiserer abonnenten + signaliserer handling -->
+        <input type="hidden" name="action" id="action-field" value="save" />
+        <input type="hidden" name="sk" value="%%=v(@subscriberKey)=%%" />
+
+        <!-- 1. Språk -->
+        <section class="card">
+            <header class="card-header">
+                <h2>Språk</h2>
+                <p class="card-desc">Velg hvilket språk du ønsker å motta kommunikasjon på.</p>
+            </header>
+            <div class="card-body">
+                <label class="field">
+                    <span class="field-label">Foretrukket språk</span>
+                    <select id="language" name="language" class="select">
+                        <option value="Norsk"   %%[ IF @curLanguage == "Norsk"   THEN ]%%selected%%[ ENDIF ]%%>Norsk</option>
+                        <option value="English" %%[ IF @curLanguage == "English" THEN ]%%selected%%[ ENDIF ]%%>English</option>
+                        <option value="Svenska" %%[ IF @curLanguage == "Svenska" THEN ]%%selected%%[ ENDIF ]%%>Svenska</option>
+                        <option value="Dansk"   %%[ IF @curLanguage == "Dansk"   THEN ]%%selected%%[ ENDIF ]%%>Dansk</option>
+                    </select>
+                </label>
+            </div>
+        </section>
+
+        <!-- 2. Frekvens -->
+        <section class="card">
+            <header class="card-header">
+                <h2>Frekvens</h2>
+                <p class="card-desc">Hvor ofte ønsker du å høre fra oss?</p>
+            </header>
+            <fieldset class="card-body option-grid">
+                <legend class="visually-hidden">Velg frekvens</legend>
+
+                <label class="option-card">
+                    <input type="radio" name="frequency" value="Ukentlig" %%[ IF @curFrequency == "Ukentlig" THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Ukentlig</span>
+                        <span class="option-sub">Markedspuls hver uke</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="radio" name="frequency" value="Hver 14. dag" %%[ IF @curFrequency == "Hver 14. dag" THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Hver 14. dag</span>
+                        <span class="option-sub">Balansert oppdatering</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="radio" name="frequency" value="Månedlig" %%[ IF @curFrequency == "Månedlig" THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Månedlig</span>
+                        <span class="option-sub">Sammendrag én gang i måneden</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="radio" name="frequency" value="Kun viktige oppdateringer" %%[ IF @curFrequency == "Kun viktige oppdateringer" THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Kun viktige oppdateringer</span>
+                        <span class="option-sub">Vi sender kun ved vesentlige hendelser</span>
+                    </span>
+                </label>
+            </fieldset>
+        </section>
+
+        <!-- 3. Interesseområder -->
+        <section class="card">
+            <header class="card-header">
+                <h2>Interesseområder</h2>
+                <p class="card-desc">Velg ett eller flere temaer du ønsker å motta innhold om.</p>
+            </header>
+            <fieldset class="card-body option-grid">
+                <legend class="visually-hidden">Velg interesseområder</legend>
+
+                %%[
+                    /* Vi bygger checkboxene med en hjelpe-pattern: IndexOf på ";lagret;verdi;"
+                       For å sjekke pre-fyll bruker vi IndexOf med padding for nøyaktig match. */
+                    VAR @topicsCheck
+                    SET @topicsCheck = Concat(";", @curTopics, ";")
+                ]%%
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="Markedsoppdateringer" %%[ IF IndexOf(@topicsCheck, ";Markedsoppdateringer;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Markedsoppdateringer</span>
+                        <span class="option-sub">Løpende analyser fra forvalterne våre</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="Makroøkonomi" %%[ IF IndexOf(@topicsCheck, ";Makroøkonomi;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Makroøkonomi</span>
+                        <span class="option-sub">Konjunktur, inflasjon og sentralbanker</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="ESG og bærekraft" %%[ IF IndexOf(@topicsCheck, ";ESG og bærekraft;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">ESG og bærekraft</span>
+                        <span class="option-sub">Bærekraftige investeringer og regulatorisk</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="Rente- og kredittmarked" %%[ IF IndexOf(@topicsCheck, ";Rente- og kredittmarked;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Rente- og kredittmarked</span>
+                        <span class="option-sub">Renter, spreads og kredittanalyse</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="Aksjemarked" %%[ IF IndexOf(@topicsCheck, ";Aksjemarked;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Aksjemarked</span>
+                        <span class="option-sub">Globale og nordiske aksjemarkeder</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="Alternative investeringer" %%[ IF IndexOf(@topicsCheck, ";Alternative investeringer;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Alternative investeringer</span>
+                        <span class="option-sub">Eiendom, infrastruktur og private markets</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="Fondsnyheter" %%[ IF IndexOf(@topicsCheck, ";Fondsnyheter;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Fondsnyheter</span>
+                        <span class="option-sub">Nyheter og endringer i fondene våre</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="topics" value="CIO / ekspertkommentarer" %%[ IF IndexOf(@topicsCheck, ";CIO / ekspertkommentarer;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">CIO / ekspertkommentarer</span>
+                        <span class="option-sub">Strategiske perspektiver fra våre eksperter</span>
+                    </span>
+                </label>
+            </fieldset>
+        </section>
+
+        <!-- 4. Arrangementer -->
+        <section class="card">
+            <header class="card-header">
+                <h2>Arrangementer</h2>
+                <p class="card-desc">Hvilke typer invitasjoner ønsker du å motta?</p>
+            </header>
+            <fieldset class="card-body option-grid three">
+                <legend class="visually-hidden">Velg arrangementstyper</legend>
+
+                %%[ VAR @eventsCheck
+                    SET @eventsCheck = Concat(";", @curEvents, ";")
+                ]%%
+
+                <label class="option-card">
+                    <input type="checkbox" name="events" value="Webinarer" %%[ IF IndexOf(@eventsCheck, ";Webinarer;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Webinarer</span>
+                        <span class="option-sub">Digitale sendinger og opptak</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="events" value="Fysiske konferanser" %%[ IF IndexOf(@eventsCheck, ";Fysiske konferanser;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Fysiske konferanser</span>
+                        <span class="option-sub">Større arrangementer og konferanser</span>
+                    </span>
+                </label>
+
+                <label class="option-card">
+                    <input type="checkbox" name="events" value="Eksklusive investorseminarer" %%[ IF IndexOf(@eventsCheck, ";Eksklusive investorseminarer;") > 0 THEN ]%%checked%%[ ENDIF ]%% />
+                    <span class="option-content">
+                        <span class="option-title">Eksklusive investorseminarer</span>
+                        <span class="option-sub">Inviterte seminarer for institusjonelle</span>
+                    </span>
+                </label>
+            </fieldset>
+        </section>
+
+        <!-- 5. Personvern -->
+        <section class="card consent">
+            <header class="card-header">
+                <h2>Personvern og samtykke</h2>
+            </header>
+            <div class="card-body">
+                <p class="consent-text">
+                    Du kan oppdatere preferansene dine eller melde deg av kommunikasjonen vår når som helst.
+                    Vi behandler personopplysningene dine i tråd med vår
+                    <a href="#" class="link">personvernerklæring</a>.
+                </p>
+            </div>
+        </section>
+
+        <!-- CTA -->
+        <div class="actions">
+            <button type="submit" class="btn btn-primary">Lagre preferanser</button>
+            <button type="submit" class="btn btn-link" id="unsubscribe-all" name="action" value="unsubscribe">
+                Meld av all kommunikasjon
+            </button>
+        </div>
+    </form>
+
+%%[ ENDIF ]%%
+
+</main>
+
+<footer class="site-footer">
+    <div class="container">
+        <p>&copy; <script>document.write(new Date().getFullYear());</script> Storebrand Asset Management.</p>
+    </div>
+</footer>
+
+<script>
+    /* Sørger for at "Lagre"-knappen sender action=save og
+       at "Meld av"-knappen sender action=unsubscribe.
+       Knappens egen name/value tar over, men vi setter også
+       hidden-feltet for ekstra sikkerhet. */
+    (function () {
+        var unsubBtn = document.getElementById('unsubscribe-all');
+        var actionField = document.getElementById('action-field');
+        if (unsubBtn && actionField) {
+            unsubBtn.addEventListener('click', function () {
+                actionField.value = 'unsubscribe';
+            });
+        }
+    })();
+</script>
+
+</body>
+</html>
